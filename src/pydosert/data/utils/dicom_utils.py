@@ -121,40 +121,72 @@ def fetch_plan_data(plan_path: str) -> str:
     return parameters
 
 def load_structures(ct_series, ct_folder_path, struct_path, struct_names: List[str] | None = None):
-    
+
     masks = dict()
+    electron_densities = dict()  # key -> relative electron density (float)
     if struct_path is not None:
+        # Read RTSTRUCT with pydicom to extract electron density overrides
+        ds = pydicom.dcmread(str(struct_path))
+
+        roi_name_by_number = {roi.ROINumber: roi.ROIName for roi in ds.StructureSetROISequence}
+
+        density_by_roi_name = {}
+        for ob in ds.RTROIObservationsSequence:
+            if hasattr(ob, 'ROIPhysicalPropertiesSequence'):
+                for prop in ob.ROIPhysicalPropertiesSequence:
+                    if prop.ROIPhysicalProperty == 'REL_ELEC_DENSITY':
+                        roi_name = roi_name_by_number.get(
+                            ob.ReferencedROINumber,
+                            getattr(ob, 'ROIObservationLabel', '')
+                        )
+                        density_by_roi_name[roi_name] = float(prop.ROIPhysicalPropertyValue)
+
         rtstruct = RTStructBuilder.create_from(
-            dicom_series_path=ct_folder_path, 
+            dicom_series_path=ct_folder_path,
             rt_struct_path=struct_path
         )
-        
+
         available_names = rtstruct.get_roi_names()
         available_names = [name for name in available_names if not(name.startswith("z")) and not(name.startswith("_"))]
-        
+
         if struct_names is None:
             matched_names = available_names
+            name_key_map = {name: name for name in matched_names}
         else:
             matched_names = []
+            name_key_map = {}  # actual ROI name -> dict key
             for pattern in struct_names:
                 matches = [name for name in available_names if pattern.upper() in name.upper()]
-                
+
                 if len(matches) == 0:
                     print(f"Warning: No ROI matching '{pattern}' found. Available: {available_names}")
                 else:
                     if len(matches) > 1:
                         print(f"Ambiguous pattern '{pattern}' matches multiple ROIs: {matches}. Adding first one")
-                    matched_names.append(matches[0])
+                    matched = matches[0]
+                    matched_names.append(matched)
+                    name_key_map[matched] = pattern
+
+        # Auto-include structures with electron density overrides not already matched
+        already_matched = set(matched_names)
+        for roi_name in density_by_roi_name:
+            if roi_name in available_names and roi_name not in already_matched:
+                matched_names.append(roi_name)
+                name_key_map[roi_name] = roi_name
 
         masks = dict()
-        for idx, struct_name in enumerate(matched_names):
+        for struct_name in matched_names:
             mask_np = rtstruct.get_roi_mask_by_name(struct_name)
             mask = sitk.GetImageFromArray(np.transpose(mask_np.astype(np.float32), (2, 0, 1)))
             mask.SetOrigin(ct_series.GetOrigin())
             mask.SetDirection(ct_series.GetDirection())
             mask.SetSpacing(ct_series.GetSpacing())
-            masks[struct_names[idx]] = mask
-    return masks
+            key = name_key_map[struct_name]
+            masks[key] = mask
+            if struct_name in density_by_roi_name:
+                electron_densities[key] = density_by_roi_name[struct_name]
+
+    return masks, electron_densities
 
 def load_dose(path):
     # Load with pydicom for DoseGridScaling

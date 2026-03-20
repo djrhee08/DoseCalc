@@ -49,7 +49,7 @@ def load_dicom(
         - Call beam_seq.to_delivery() before dose calculation
     """
     ct_series, ref = load_ct_series(ct_folder)
-    structures = load_structures(ct_series, ct_folder, struct_path, struct_names=struct_names)
+    structures, electron_densities = load_structures(ct_series, ct_folder, struct_path, struct_names=struct_names)
 
     if isinstance(dose_path, Path):
         dose_path = [ dose_path ]
@@ -58,13 +58,18 @@ def load_dicom(
         plan_path = [ plan_path ]
 
     doses = dict()
+    """
     for path in dose_path:
         dose, plan_ref = load_dose(path)
         doses[plan_ref] = dose
+    """
+    dose, plan_ref = load_dose(dose_path)
+    doses[plan_ref] = dose
 
     # If RTPLAN is available, use it to determine isocenter
     if plan_path is not None:
-        plans = fetch_plan_data(plan_path[0])
+        #plans = fetch_plan_data(plan_path[0])
+        plans = fetch_plan_data(plan_path)
     
     new_spacing_sitk = (new_spacing[2], new_spacing[1], new_spacing[0])  # sitk uses (x,y,z)
     dose_ref = list(doses.keys())[0]
@@ -125,7 +130,8 @@ def load_dicom(
         structures=resampled_structures_torch,
         dose=dose_tensor,
         resolution=new_spacing,
-        number_of_fractions=num_fractions
+        number_of_fractions=num_fractions,
+        electron_densities=electron_densities,
     )
     
 
